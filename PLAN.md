@@ -76,6 +76,24 @@ Consequences:
 | K7 | FlashAttention-Turing fwd/bwd | tensor | 1.5-2.5x, -50% mem | todo |
 | K8 | fused QKV+RoPE, residual+norm epilogue | HBM | 1.2-1.4x | todo |
 
+## Measured on T4 (Colab, sm_75, 2026-12-07)
+
+| kernel | ms | GB/s | max abs err vs numpy fp32 |
+|---|---|---|---|
+| K1 RMSNorm fwd | 0.484 | 242.7 | 3.9e-3 |
+| K1b RMSNorm bwd | 0.834 | ~240 | 3.9e-3 |
+| K2 RoPE | 0.125 | 234.1 | 1.9e-3 |
+| K3 SwiGLU | 1.880 | 247.6 | 3.9e-3 |
+| K4 fused CE | 0.602 | 258.8 | 3.1e-4 |
+
+All memory-bound kernels sit at ~235-259 GB/s = T4 practical HBM ceiling
+(~320 GB/s theoretical). They are done; no more tuning will pay here.
+
+Engineering note: hand-written `shfl.sync` inline asm with the `"=r"(u) : "r"(u)`
+same-variable form was **miscompiled by nvcc** for the block reduction (shuffle
+became a no-op; sums came out 1/32 of true). `__shfl_down_sync` intrinsic is
+correct and emits the same SHFL.SYNC. Do not hand-roll it again.
+
 ## Milestones
 
 - **M0 Probe**: Kaggle env report (torch/cuda/nvcc/smem/L2), hello-CUDA-ext

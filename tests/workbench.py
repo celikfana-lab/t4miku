@@ -93,7 +93,7 @@ def t_rmsnorm():
         refb = r[:, None] * dz - c * r[:, None] ** 3 / N * x.astype(np.float32)
         errb = float(np.abs(dx.astype(np.float32) - refb).max())
         msb = timeit(fnb, (rows, 1, 1), ab)
-        record("k1b", msb, 0.0, errb)
+        record("k1b", msb, 4 * rows * N * 2 / msb / 1e6, errb)
 
 
 def t_rope():
