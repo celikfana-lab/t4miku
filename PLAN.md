@@ -72,7 +72,8 @@ Consequences:
 | K3 | fused SwiGLU | HBM | 1.3-1.6x | todo |
 | K4 | chunked online CE + z-loss | HBM/avoid OOM | removes 600 MB spike | todo |
 | K5 | LoRA SGMV shrink/grow | HBM/latency | 2-3x vs PEFT path | todo |
-| K6 | NF4 dequant+mma fused GEMM | tensor | the hard one, 1.5-2x | todo |
+| K6a | NF4 dequant -> fp16 (bnb layout) | HBM | done: exact (0.0 err) | done |
+| K6b | NF4 dequant+mma fused GEMM | tensor | the hard one, 1.5-2x | todo |
 | K7 | FlashAttention-Turing fwd/bwd | tensor | 1.5-2.5x, -50% mem | todo |
 | K8 | fused QKV+RoPE, residual+norm epilogue | HBM | 1.2-1.4x | todo |
 
