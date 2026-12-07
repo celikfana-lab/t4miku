@@ -40,7 +40,16 @@ No C++, no pybind11, no `torch.utils.cpp_extension`. Kernels are precompiled to
 ./run.sh sm_75        # force T4
 ```
 
-On Colab (T4): clone, `./run.sh`. On Kaggle: `scripts/kaggle_run.sh kaggle/workbench`.
+On Colab (T4):
+
+```python
+!git clone https://github.com/celikfana-lab/t4miku
+%cd t4miku
+!./run.sh
+```
+
+On Kaggle: `kaggle/workbench/bootstrap.py` clones this repo at run time, builds
+for sm_75 and runs the workbench (no dataset versioning needed).
 
 ## Status
 
