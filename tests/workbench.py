@@ -13,7 +13,7 @@ import numpy as np
 
 DATASET = "/kaggle/input/t4lora-src"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for p in (DATASET, ROOT):
+for p in (DATASET, ROOT, os.path.join(ROOT, "src")):
     if os.path.isdir(p) and p not in sys.path:
         sys.path.insert(0, p)
 
