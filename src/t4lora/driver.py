@@ -71,7 +71,12 @@ def cubin_dir():
         env = os.environ.get(key)
         if env:
             return env
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "cubins")
+    here = os.path.dirname(os.path.abspath(__file__))
+    local = os.path.join(here, "cubins")
+    if os.path.isdir(local):
+        return local
+    # repo layout: src/t4lora/ -> ../../build
+    return os.path.join(os.path.dirname(os.path.dirname(here)), "build")
 
 
 def load(name):
