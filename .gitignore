@@ -1,0 +1,11 @@
+.venv/
+.toolchain/
+build/
+dist/dataset/
+refs/
+kaggle/*/out/
+__pycache__/
+*.pyc
+*.cubin
+*.ptx
+workbench.json

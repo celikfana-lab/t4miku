@@ -1,0 +1,10 @@
+# Local CUDA toolchain (wheels) for sm_75 compile + SASS stats. No GPU needed.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SP="$ROOT/.venv/lib/python3.13/site-packages/nvidia"
+export NVROOT="$SP/cuda_nvcc"
+export CUDART="$SP/cuda_runtime/include"
+export CURAND="$SP/curand/include"
+export CCCL="$SP/cuda_cccl/include"
+export CLANGXX="${CLANGXX:-clang++}"
+export PTXAS="$NVROOT/bin/ptxas"
+export ARCH="${ARCH:-sm_75}"
