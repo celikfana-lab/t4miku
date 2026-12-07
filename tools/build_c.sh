@@ -15,7 +15,7 @@ for f in "$ROOT"/c/*.c; do
       -I"$CUDART" -I"$CURAND" -I"$CCCL" \
       --cuda-gpu-arch="$ARCH" --cuda-device-only -O3 -S \
       -o "$ROOT/build/c_ref/$name.ptx" "$f"
-  "$PTXAS" -arch="$ARCH" -v "$ROOT/build/$name.ptx" -o "$ROOT/build/c_ref/$name.cubin" 2>&1 \
+  "$PTXAS" -arch="$ARCH" -v "$ROOT/build/c_ref/$name.ptx" -o "$ROOT/build/c_ref/$name.cubin" 2>&1 \
       | sed -E 's/^/   /'
   ok=$((ok+1))
 done
