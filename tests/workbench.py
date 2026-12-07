@@ -212,7 +212,13 @@ TESTS = {"k1": t_rmsnorm, "k2": t_rope, "k3": t_swiglu, "k4": t_ce}
 
 
 def main():
-    driver.init()
+    try:
+        driver.init()
+    except Exception as e:
+        print("CUDA driver init failed:", e)
+        print("No usable NVIDIA GPU in this runtime.")
+        print("Colab: Runtime -> Change runtime type -> T4 GPU, then re-run.")
+        raise SystemExit(3)
     print("cuda driver initialized", flush=True)
     for name, fn in TESTS.items():
         if ONLY and name not in ONLY:
