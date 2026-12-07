@@ -17,7 +17,10 @@ __device__ __forceinline__ float t4_sigmoid_fast(float x) {
     return r;
 }
 
-extern "C" __global__ void __launch_bounds__(T4_BLOCK, 4)
+#ifdef __cplusplus
+extern "C"
+#endif
+__global__ void __launch_bounds__(T4_BLOCK, 4)
 swiglu_fwd_f16(const __half *__restrict__ g,
                const __half *__restrict__ u,
                __half *__restrict__ y,

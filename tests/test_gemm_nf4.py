@@ -51,6 +51,10 @@ def dequant_ref(packed, absmax, n, k, blk):
 
 
 def run(m, n, k, blk=64, iters=0):
+    # ptx/gemm_nf4.ptx deliberately requires K % 32 == 0 (see its header) so the
+    # global->shared staging branch collapses to one predicated v4 load. The
+    # plain-C reference in c/ tolerates ragged K.
+    assert k % 32 == 0, f"PTX gemm requires K % 32 == 0, got K={k}"
     rng = np.random.default_rng(0)
     A = (rng.standard_normal((m, k)) * 0.1).astype(np.float16)
     W = (rng.standard_normal((n, k)) * 0.05).astype(np.float32)

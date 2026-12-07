@@ -1,7 +1,10 @@
 # t4miku
 
-Hand-written CUDA C / inline PTX kernels for **7B QLoRA fine-tuning on Tesla T4
+Hand-written **PTX and plain C** kernels for **7B QLoRA fine-tuning on Tesla T4
 (sm_75)**, with a ctypes CUDA-driver loader instead of a C++/torch extension.
+
+The shipped kernels are raw `.ptx` text assembled by `ptxas`. There is no CUDA
+C++ anywhere in the path: no nvcc, no lambdas, no templates, no torch.
 
 ## Why T4 is special (and painful)
 
@@ -21,7 +24,8 @@ So every Ampere tutorial needs re-deriving, and the honest training roofline is
 ## Layout
 
 ```
-kernels/            CUDA C (+ inline PTX) kernels, extern "C" entry points
+ptx/                hand-written PTX kernels -> ptxas -> build/*.cubin  (SHIPPED)
+c/                  plain-C reference implementations -> build/c_ref/  (parity only)
 src/t4lora/         driver.py: ctypes CUDA driver API (ctx, memcpy, launch, Buffer)
 tools/              build scripts (clang->ptxas locally, nvcc on any CUDA box)
 tests/workbench.py  parity vs numpy + bandwidth, writes workbench.json
@@ -37,6 +41,46 @@ the kernel path**. Kernels are compiled to `sm_75.cubin`, uploaded with
 `cuMemcpyHtoD`, and launched through `cuLaunchKernel`; numpy is only used as the
 reference implementation in the workbench. torch appears only later, when a
 trainer wraps the kernels.
+
+## C, and raw PTX (no CUDA C++, no nvcc in the kernel path)
+
+There are two implementations of every kernel, and they are meant to be diffed
+against each other rather than trusted:
+
+| dir | what | built by | shipped? |
+|-----|------|----------|----------|
+| `ptx/` | hand-written PTX text, `.visible .entry` | `tools/build_ptx.sh` (ptxas only) | **yes** |
+| `c/` | plain-C reference, valid in the C subset of CUDA C | `tools/build_nvcc.sh` or `tools/build_c.sh` | no |
+
+`c/` is **C**, not C++: no lambdas, no `auto`, no templates, no classes, no
+operator overloading, no references. `extern "C"` is wrapped in `#ifdef
+__cplusplus` so the same file is legal C and still yields unmangled entry
+points when a CUDA compiler forces C++ mode on it.
+
+`ptx/` is assembled by `ptxas` directly. No `nvcc`, no `clang`, no CUDA C is
+involved. `run.sh` uses this path.
+
+### Where PTX actually pays, and where it doesn't
+
+Being straight about this, because "write it all in PTX" would be the wrong
+engineering call if taken literally:
+
+* **`ptx/gemm_nf4.ptx`** -- PTX is structurally required here. Turing needs
+  `ldmatrix.m8n8.x4.shared.b16` (PTX ISA: *requires sm_75 or higher*, and it
+  has **no C intrinsic at all**) plus `mma.m16n8k8` (the widest fp32-accumulate
+  shape on sm_75; `m16n8k16` is sm_80+, and `wmma` only exposes m16n16k16).
+  The generated PTX contains **zero `ld.shared`** -- every shared-memory read
+  goes through `ldmatrix`. 61 registers, 0 spills, 20 KB smem.
+* **`ptx/rmsnorm_fwd.ptx`** -- the pattern for an elementwise kernel. It is
+  also the honest counterexample: 4 FLOP/byte against 243 GB/s of a 320 GB/s
+  memory system means the DRAM controller is the wall, so PTX here buys ~0.
+  It exists to keep the reduction/`rsqrt.approx`/f16x2-pack idiom in one place.
+
+### Remaining work
+
+`ptx/` currently covers the GEMM (the hot part) and RMSNorm forward. The other
+five elementwise kernels still ship from `c/` and are mechanical to convert;
+they are bandwidth-bound, so the conversion is about consistency, not speed.
 
 ## Run
 

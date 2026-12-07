@@ -34,7 +34,10 @@ __device__ __forceinline__ void t4_load_h8(const __half *src, float *v) {
     }
 }
 
-extern "C" __global__ void __launch_bounds__(T4_BLOCK, 4)
+#ifdef __cplusplus
+extern "C"
+#endif
+__global__ void __launch_bounds__(T4_BLOCK, 4)
 rope_fwd_f16(const __half *__restrict__ x,
              __half *__restrict__ y,
              const float *__restrict__ cosT,

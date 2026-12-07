@@ -37,7 +37,10 @@ __device__ __forceinline__ float t4c_softplus(float a) {
     return t + t4c_log(1.0f + t4c_exp(-z));
 }
 
-extern "C" __global__ void __launch_bounds__(T4_BLOCK, 4)
+#ifdef __cplusplus
+extern "C"
+#endif
+__global__ void __launch_bounds__(T4_BLOCK, 4)
 ce_fwd_f16(const __half *__restrict__ logits,
            const int *__restrict__ labels,
            float *__restrict__ lse,

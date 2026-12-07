@@ -1,7 +1,8 @@
 """Minimal CUDA driver-API launcher: precompiled sm_75 cubins, ctypes only.
 
 No torch C++ extension, no nvcc at runtime, no C++ ABI. Kernels are written as
-CUDA C (kernels/*.cu), compiled offline to .cubin, loaded here by name.
+Hand-written PTX (ptx/*.ptx), assembled offline by ptxas to .cubin
+and loaded here by name. No CUDA C and no C++ in the kernel path.
 """
 import ctypes
 import os

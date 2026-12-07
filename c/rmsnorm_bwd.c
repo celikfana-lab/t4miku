@@ -42,7 +42,10 @@ __device__ __forceinline__ void t4b_store8(const float *v, __half *dst) {
     *reinterpret_cast<float4 *>(dst) = *reinterpret_cast<const float4 *>(h);
 }
 
-extern "C" __global__ void __launch_bounds__(T4_BLOCK, 4)
+#ifdef __cplusplus
+extern "C"
+#endif
+__global__ void __launch_bounds__(T4_BLOCK, 4)
 rmsnorm_bwd_f16(const __half *__restrict__ dy,
                 const __half *__restrict__ x,
                 const __half *__restrict__ w,

@@ -47,7 +47,10 @@ static __device__ __forceinline__ float2 t4_load_h2(const __half2 h) {
 // One CTA per row. 256 threads x 8 halves = 2048 halves per sweep.
 
 // Same math, atomic block reduction (candidate fix).
-extern "C" __global__ void __launch_bounds__(T4_BLOCK, 4)
+#ifdef __cplusplus
+extern "C"
+#endif
+__global__ void __launch_bounds__(T4_BLOCK, 4)
 rmsnorm_fwd_f16(const __half *__restrict__ x,
                 __half *__restrict__ y,
                 const __half *__restrict__ w,

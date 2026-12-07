@@ -9,7 +9,7 @@ if not os.path.isdir(os.path.join(DST, "kernels")):
     subprocess.run(["git", "clone", "--depth", "1", REPO, DST], check=True)
 
 os.chdir(DST)
-subprocess.run(["bash", "tools/build_nvcc.sh", "sm_75"], check=True)
+subprocess.run(["bash", "tools/build_ptx.sh", "sm_75"], check=True)
 os.environ["T4_CUBINS"] = os.path.join(DST, "build")
 
 src = open("tests/workbench.py", encoding="utf-8").read()

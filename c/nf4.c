@@ -18,7 +18,10 @@ __constant__ float NF4_LUT[16] = {
     0.33791524171829224f, 0.44070982933044434f, 0.5626170039176941f,
     0.7229568362236023f, 1.0f};
 
-extern "C" __global__ void __launch_bounds__(256, 4)
+#ifdef __cplusplus
+extern "C"
+#endif
+__global__ void __launch_bounds__(256, 4)
 nf4_dequant_f16(const unsigned char *__restrict__ W,
                 __half *__restrict__ out,
                 const float *__restrict__ absmax,

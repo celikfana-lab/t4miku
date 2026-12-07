@@ -1,0 +1,231 @@
+//
+// rmsnorm_fwd_f16 -- hand-written PTX, target sm_75 (T4).
+//
+//   y[r,i] = x[r,i] * rsqrt(mean(x[r,:]^2) + eps) * w[i]
+//
+// One CTA per row, 256 threads, 8 halves (one 128-bit load) per thread per
+// sweep. Requires N % 8 == 0 and 16 B alignment of x, y, w.
+//
+// Honest note on why this kernel is NOT where PTX pays: it moves 2*N*2 bytes
+// per row per pass and does 4 flops per half, i.e. ~4 FLOP/byte. Measured at
+// 243 GB/s of T4's 320 GB/s theoretical -- the DRAM controller is the wall,
+// not the instruction stream. The GEMM (ptx/gemm_nf4.ptx) is the kernel where
+// hand-written PTX is structurally required. This one is here because it is
+// the cleanest illustration of the pattern: PTX for the reduction, the
+// rsqrt.approx and the f32->f16x2 pack; everything else is addressing.
+//
+// Reduction is the warp-shuffle + shared-atomic form, matching c/rmsnorm.c
+// exactly so the two can be diffed. It uses shfl.sync.down, deliberately not a
+// hand-rolled shfl with a read-write "=r" constraint -- that miscompiles under
+// nvcc and silently turns the shuffle into a no-op.
+//
+
+.version 7.0
+.target sm_75
+.address_size 64
+
+.visible .entry rmsnorm_fwd_f16(
+    .param .u64 p_x,
+    .param .u64 p_y,
+    .param .u64 p_w,
+    .param .u32 p_N,
+    .param .f32 p_eps
+)
+{
+    .reg .b32  %r<40>;
+    .reg .b64  %rd<20>;
+    .reg .f32  %f<16>;
+    .reg .b16  %h<4>;
+    .reg .pred %p<8>;
+
+    .shared .align 4 .b8 ssum[4];
+
+    ld.param.u64 %rd10, [p_x];
+    ld.param.u64 %rd11, [p_y];
+    ld.param.u64 %rd12, [p_w];
+    ld.param.u32 %r2,  [p_N];
+    ld.param.f32 %f10, [p_eps];
+
+    mov.u32  %r0, %tid.x;
+    mov.u32  %r3, %ctaid.x;              // row
+    mov.u64  %rd13, ssum;
+    cvta.to.shared.u64 %rd13, %rd13;
+
+    // xr = x + row*N, yr = y + row*N   (element offsets, then *2 for bytes)
+    mul.lo.u32 %r4, %r3, %r2;
+    cvt.u64.u32 %rd14, %r4;
+    shl.b64  %rd14, %rd14, 1;
+    add.s64  %rd15, %rd10, %rd14;        // xr
+    add.s64  %rd16, %rd11, %rd14;        // yr
+
+    // ------------------------------------------------- pass 1: sum of squares
+    shl.b32  %r1, %r0, 3;                // i = tid*8
+    mov.f32  %f0, 0f00000000;            // ss
+P1:
+    setp.ge.s32 %p0, %r1, %r2;
+    @%p0 bra P1DONE;
+    shl.b32  %r4, %r1, 1;
+    cvt.u64.u32 %rd17, %r4;
+    add.s64  %rd17, %rd15, %rd17;
+    ld.global.v4.u32 {%r10,%r11,%r12,%r13}, [%rd17];
+
+    cvt.u16.u32 %h0, %r10;                  // low half
+    shr.u32  %r14, %r10, 16;
+    cvt.u16.u32 %h1, %r14;                  // high half
+    cvt.f32.f16 %f1, %h0;
+    cvt.f32.f16 %f2, %h1;
+    fma.rn.f32 %f0, %f1, %f1, %f0;
+    fma.rn.f32 %f0, %f2, %f2, %f0;
+
+    cvt.u16.u32 %h0, %r11;
+    shr.u32  %r14, %r11, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f1, %h0;
+    cvt.f32.f16 %f2, %h1;
+    fma.rn.f32 %f0, %f1, %f1, %f0;
+    fma.rn.f32 %f0, %f2, %f2, %f0;
+
+    cvt.u16.u32 %h0, %r12;
+    shr.u32  %r14, %r12, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f1, %h0;
+    cvt.f32.f16 %f2, %h1;
+    fma.rn.f32 %f0, %f1, %f1, %f0;
+    fma.rn.f32 %f0, %f2, %f2, %f0;
+
+    cvt.u16.u32 %h0, %r13;
+    shr.u32  %r14, %r13, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f1, %h0;
+    cvt.f32.f16 %f2, %h1;
+    fma.rn.f32 %f0, %f1, %f1, %f0;
+    fma.rn.f32 %f0, %f2, %f2, %f0;
+
+    add.u32  %r1, %r1, 2048;             // T4_BLOCK * 8
+    bra P1;
+P1DONE:
+
+    // ------------------------------------------- block reduction (warp+atomic)
+    mov.u32  %r20, 16;
+WRED:
+    shfl.sync.down.b32 %f1, %f0, %r20, 31, 0xffffffff;
+    add.f32  %f0, %f0, %f1;
+    shr.u32  %r20, %r20, 1;
+    setp.ne.u32 %p1, %r20, 0;
+    @%p1 bra WRED;
+
+    mov.f32  %f3, 0f00000000;
+    setp.eq.u32 %p2, %r0, 0;
+    @%p2 st.shared.f32 [%rd13], %f3;
+    bar.sync 0;
+
+    and.b32  %r21, %r0, 31;
+    setp.eq.u32 %p3, %r21, 0;
+    @%p3 atom.shared.add.f32 %f0, [%rd13], %f0;
+    bar.sync 0;
+
+    ld.shared.f32 %f4, [%rd13];          // ss
+
+    // scale = rsqrt.approx(ss / N + eps)
+    cvt.rn.f32.s32 %f5, %r2;
+    rcp.approx.f32 %f6, %f5;
+    fma.rn.f32 %f6, %f4, %f6, %f10;
+    rsqrt.approx.f32 %f7, %f6;
+
+    // -------------------------------------------------- pass 2: y = x*s*w
+    shl.b32  %r1, %r0, 3;
+P2:
+    setp.ge.s32 %p4, %r1, %r2;
+    @%p4 bra P2DONE;
+    shl.b32  %r4, %r1, 1;
+    cvt.u64.u32 %rd17, %r4;
+    add.s64  %rd18, %rd15, %rd17;        // &xr[i]
+    add.s64  %rd19, %rd16, %rd17;        // &yr[i]
+    add.s64  %rd17, %rd12, %rd17;        // &w[i]
+
+    ld.global.v4.u32 {%r10,%r11,%r12,%r13}, [%rd18];
+    ld.global.v4.u32 {%r22,%r23,%r24,%r25}, [%rd17];
+
+    // word 0
+    cvt.u16.u32 %h0, %r10;
+    shr.u32  %r14, %r10, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f1, %h0;
+    cvt.f32.f16 %f2, %h1;
+    cvt.u16.u32 %h0, %r22;
+    shr.u32  %r14, %r22, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f3, %h0;
+    cvt.f32.f16 %f4, %h1;
+    mul.f32  %f1, %f1, %f7;
+    mul.f32  %f2, %f2, %f7;
+    mul.f32  %f1, %f1, %f3;
+    mul.f32  %f2, %f2, %f4;
+    cvt.rn.f16.f32 %h0, %f1;
+    cvt.rn.f16.f32 %h1, %f2;
+    mov.b32  %r26, {%h0, %h1};
+
+    // word 1
+    cvt.u16.u32 %h0, %r11;
+    shr.u32  %r14, %r11, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f1, %h0;
+    cvt.f32.f16 %f2, %h1;
+    cvt.u16.u32 %h0, %r23;
+    shr.u32  %r14, %r23, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f3, %h0;
+    cvt.f32.f16 %f4, %h1;
+    mul.f32  %f1, %f1, %f7;
+    mul.f32  %f2, %f2, %f7;
+    mul.f32  %f1, %f1, %f3;
+    mul.f32  %f2, %f2, %f4;
+    cvt.rn.f16.f32 %h0, %f1;
+    cvt.rn.f16.f32 %h1, %f2;
+    mov.b32  %r27, {%h0, %h1};
+
+    // word 2
+    cvt.u16.u32 %h0, %r12;
+    shr.u32  %r14, %r12, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f1, %h0;
+    cvt.f32.f16 %f2, %h1;
+    cvt.u16.u32 %h0, %r24;
+    shr.u32  %r14, %r24, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f3, %h0;
+    cvt.f32.f16 %f4, %h1;
+    mul.f32  %f1, %f1, %f7;
+    mul.f32  %f2, %f2, %f7;
+    mul.f32  %f1, %f1, %f3;
+    mul.f32  %f2, %f2, %f4;
+    cvt.rn.f16.f32 %h0, %f1;
+    cvt.rn.f16.f32 %h1, %f2;
+    mov.b32  %r28, {%h0, %h1};
+
+    // word 3
+    cvt.u16.u32 %h0, %r13;
+    shr.u32  %r14, %r13, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f1, %h0;
+    cvt.f32.f16 %f2, %h1;
+    cvt.u16.u32 %h0, %r25;
+    shr.u32  %r14, %r25, 16;
+    cvt.u16.u32 %h1, %r14;
+    cvt.f32.f16 %f3, %h0;
+    cvt.f32.f16 %f4, %h1;
+    mul.f32  %f1, %f1, %f7;
+    mul.f32  %f2, %f2, %f7;
+    mul.f32  %f1, %f1, %f3;
+    mul.f32  %f2, %f2, %f4;
+    cvt.rn.f16.f32 %h0, %f1;
+    cvt.rn.f16.f32 %h1, %f2;
+    mov.b32  %r29, {%h0, %h1};
+
+    st.global.v4.u32 [%rd19], {%r26,%r27,%r28,%r29};
+
+    add.u32  %r1, %r1, 2048;
+    bra P2;
+P2DONE:
+    ret;
+}

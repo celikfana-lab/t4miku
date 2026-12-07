@@ -6,7 +6,6 @@ refs/
 kaggle/*/out/
 __pycache__/
 *.pyc
-*.cubin
-*.ptx
+# hand-written PTX in ptx/ is SOURCE; compiled artifacts live under build/
 workbench.json
 dist/

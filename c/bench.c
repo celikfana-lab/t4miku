@@ -4,7 +4,10 @@
 #include <cuda_runtime.h>
 
 // 4 independent accumulator chains to hide mma latency.
-extern "C" __global__ void __launch_bounds__(256)
+#ifdef __cplusplus
+extern "C"
+#endif
+__global__ void __launch_bounds__(256)
 mma_peak_f32(float *out, int iters) {
     unsigned a0 = threadIdx.x, a1 = threadIdx.x + 1u, b0 = threadIdx.x + 2u;
     float c[4][4] = {{0}};
@@ -22,7 +25,10 @@ mma_peak_f32(float *out, int iters) {
     if (s == 12345.678f) out[0] = s;
 }
 
-extern "C" __global__ void __launch_bounds__(256)
+#ifdef __cplusplus
+extern "C"
+#endif
+__global__ void __launch_bounds__(256)
 mma_peak_f16(float *out, int iters) {
     unsigned a0 = threadIdx.x, a1 = threadIdx.x + 1u, b0 = threadIdx.x + 2u;
     unsigned c[4][2] = {{0}};
