@@ -72,10 +72,8 @@ ce_fwd_f16(const __half *__restrict__ logits,
 #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
         float m2 = m, s2 = s;
-        unsigned mu = __float_as_uint(m2), su = __float_as_uint(s2);
-        asm volatile("shfl.sync.down.b32 %0, %1, %2, 0x1f, 0xffffffff;" : "=r"(mu) : "r"(mu), "r"(off));
-        asm volatile("shfl.sync.down.b32 %0, %1, %2, 0x1f, 0xffffffff;" : "=r"(su) : "r"(su), "r"(off));
-        t4c_merge(m, s, __uint_as_float(mu), __uint_as_float(su));
+        t4c_merge(m, s, __shfl_down_sync(0xffffffffu, m, off),
+                  __shfl_down_sync(0xffffffffu, s, off));
     }
     if ((tid & 31) == 0) { sm[tid >> 5] = m; ss[tid >> 5] = s; }
     __syncthreads();
@@ -86,10 +84,8 @@ ce_fwd_f16(const __half *__restrict__ logits,
     if (tid < 32) {
 #pragma unroll
         for (int off = 16; off > 0; off >>= 1) {
-            unsigned mu = __float_as_uint(m), su = __float_as_uint(s);
-            asm volatile("shfl.sync.down.b32 %0, %1, %2, 0x1f, 0xffffffff;" : "=r"(mu) : "r"(mu), "r"(off));
-            asm volatile("shfl.sync.down.b32 %0, %1, %2, 0x1f, 0xffffffff;" : "=r"(su) : "r"(su), "r"(off));
-            t4c_merge(m, s, __uint_as_float(mu), __uint_as_float(su));
+            t4c_merge(m, s, __shfl_down_sync(0xffffffffu, m, off),
+                      __shfl_down_sync(0xffffffffu, s, off));
         }
     }
     if (tid == 0) {

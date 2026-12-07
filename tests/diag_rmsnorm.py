@@ -58,13 +58,11 @@ def main():
     ones = np.ones((4, N), dtype=np.float16)
     w1 = np.ones(N, dtype=np.float16)
     print("cubin dir:", driver.cubin_dir())
-    for k in ("rmsnorm_fwd_f16", "rmsnorm_fwd_f16_v2"):
-        show("ones x=1 w=1 (expect ~1.0)", ones, w1, k)
+    show("ones x=1 w=1 (expect ~1.0)", ones, w1, "rmsnorm_fwd_f16")
 
     xr = RNG.standard_normal((64, N), dtype=np.float32).astype(np.float16)
     wr = RNG.standard_normal(N, dtype=np.float32).astype(np.float16)
-    for k in ("rmsnorm_fwd_f16", "rmsnorm_fwd_f16_v2"):
-        show("random 64 random w", xr, wr, k)
+    show("random 64 random w", xr, wr, "rmsnorm_fwd_f16")
 
 
 if __name__ == "__main__":

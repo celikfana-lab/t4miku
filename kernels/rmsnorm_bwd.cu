@@ -10,31 +10,13 @@
 
 #define T4_BLOCK 256
 
-__device__ __forceinline__ float t4b_shfl_down(float v, int off) {
-    unsigned u = __float_as_uint(v);
-    asm volatile("shfl.sync.down.b32 %0, %1, %2, 0x1f, 0xffffffff;"
-                 : "=r"(u) : "r"(u), "r"(off));
-    return __uint_as_float(u);
-}
-
 __device__ __forceinline__ float t4b_warp_sum(float v) {
 #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) v = t4b_shfl_down(v, off);
+    for (int off = 16; off > 0; off >>= 1)
+        v += __shfl_down_sync(0xffffffffu, v, off);
     return v;
 }
 
-__device__ __forceinline__ float t4b_block_sum(float v, float *smem) {
-    const int tid = threadIdx.x;
-    v = t4b_warp_sum(v);
-    if ((tid & 31) == 0) smem[tid >> 5] = v;
-    __syncthreads();
-    const int nwarp = (blockDim.x + 31) >> 5;
-    v = (tid < nwarp) ? smem[tid] : 0.0f;
-    if (tid < 32) v = t4b_warp_sum(v);
-    if (tid == 0) smem[0] = v;
-    __syncthreads();
-    return smem[0];
-}
 
 __device__ __forceinline__ float t4b_rsqrt(float v) {
     float r;
@@ -67,7 +49,7 @@ rmsnorm_bwd_f16(const __half *__restrict__ dy,
                 const float *__restrict__ rstd,
                 __half *__restrict__ dx,
                 int N) {
-    __shared__ float smem[32];
+    __shared__ float ssum;
     const int row = blockIdx.x;
     const long base = (long)row * (long)N;
     const __half *xr = x + base, *dyr = dy + base;
@@ -83,7 +65,12 @@ rmsnorm_bwd_f16(const __half *__restrict__ dy,
 #pragma unroll
         for (int k = 0; k < 8; ++k) c += g[k] * wv[k] * a[k];
     }
-    c = t4b_block_sum(c, smem);
+    c = t4b_warp_sum(c);
+    if (threadIdx.x == 0) ssum = 0.0f;
+    __syncthreads();
+    if ((threadIdx.x & 31) == 0) atomicAdd(&ssum, c);
+    __syncthreads();
+    c = ssum;
 
     const float k = c * r * r * r / (float)N;
     for (int i = (int)threadIdx.x * 8; i < N; i += T4_BLOCK * 8) {
