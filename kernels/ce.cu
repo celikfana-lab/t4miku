@@ -71,7 +71,6 @@ ce_fwd_f16(const __half *__restrict__ logits,
     // warp merge (lane 0 holds the valid result)
 #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
-        float m2 = m, s2 = s;
         t4c_merge(m, s, __shfl_down_sync(0xffffffffu, m, off),
                   __shfl_down_sync(0xffffffffu, s, off));
     }
