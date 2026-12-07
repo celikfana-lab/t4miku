@@ -22,16 +22,21 @@ So every Ampere tutorial needs re-deriving, and the honest training roofline is
 
 ```
 kernels/            CUDA C (+ inline PTX) kernels, extern "C" entry points
-src/t4lora/         driver.py: ctypes CUDA driver API loader, cubin cache
+src/t4lora/         driver.py: ctypes CUDA driver API (ctx, memcpy, launch, Buffer)
 tools/              build scripts (clang->ptxas locally, nvcc on any CUDA box)
-tests/workbench.py  parity vs torch + bandwidth, writes workbench.json
+tests/workbench.py  parity vs numpy + bandwidth, writes workbench.json
 scripts/            Kaggle helpers (push kernel, poll, fetch output)
 kaggle/             kernel-metadata + runners per experiment
 PLAN.md             full roadmap and findings
 ```
 
-No C++, no pybind11, no `torch.utils.cpp_extension`. Kernels are precompiled to
-`sm_75.cubin` and launched through `cuLaunchKernel` with raw pointers.
+Dependencies for `./run.sh`: `nvcc`, `python3`, `numpy`. That's it.
+
+No C++, no pybind11, no `torch.utils.cpp_extension`, and **no torch anywhere in
+the kernel path**. Kernels are compiled to `sm_75.cubin`, uploaded with
+`cuMemcpyHtoD`, and launched through `cuLaunchKernel`; numpy is only used as the
+reference implementation in the workbench. torch appears only later, when a
+trainer wraps the kernels.
 
 ## Run
 

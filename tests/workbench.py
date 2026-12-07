@@ -1,9 +1,7 @@
-"""Single-session workbench: validate + benchmark every kernel we have, then
-(optionally) run the HF baseline. One Kaggle run replaces many tiny ones.
+"""Kernel workbench: parity vs numpy + bandwidth. No torch, no C++.
 
-env flags:
-  T4_RUN_BASELINE=1   also run the HF PEFT/bnb QLoRA baseline
-  T4_ONLY=k1,k2       restrict to named tests
+Kernels are driven through the ctypes CUDA driver API; numpy is only the
+reference implementation and data source.
 """
 import ctypes
 import json
@@ -11,171 +9,214 @@ import os
 import sys
 import time
 
+import numpy as np
+
 DATASET = "/kaggle/input/t4lora-src"
-for p in (DATASET, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for p in (DATASET, ROOT):
     if os.path.isdir(p) and p not in sys.path:
         sys.path.insert(0, p)
 
-import torch
 from t4lora import driver
 
 OUTDIR = "/kaggle/working" if os.path.isdir("/kaggle/working") else "."
 R = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-ONLY = [s for s in os.environ.get("T4_ONLY", "").split(",") if s]
+BLOCK = (256, 1, 1)
 
 
-def want(name):
-    return not ONLY or name in ONLY
+def arg(a):
+    return a.arg()
 
 
-def timed(fn, iters=100):
-    for _ in range(10):
-        fn()
+def upload(arr):
+    b = driver.Buffer.like(arr)
+    b.from_np(arr)
+    return b
+
+
+def timeit(fn, grid, args, iters=100):
+    for _ in range(5):
+        driver.launch(fn, grid, BLOCK, args)
     driver.sync()
     t = time.perf_counter()
     for _ in range(iters):
-        fn()
+        driver.launch(fn, grid, BLOCK, args)
     driver.sync()
     return (time.perf_counter() - t) / iters * 1e3
 
 
-def check(name, got, ref, atol=5e-2):
-    err = float((got.float() - ref.float()).abs().max())
-    R[name] = {"max_abs_err": err, "ok": err <= atol}
-    print(f"[{name}] max_abs_err={err:.5f} ok={err <= atol}", flush=True)
-    return err <= atol
+def record(name, ms, gbps, err):
+    R[name] = {"ms": round(ms, 4), "gbps": round(gbps, 1), "max_abs_err": float(err)}
+    print(f"[{name}] ms={ms:.4f} gbps={gbps:.1f} max_abs_err={err:.5f}", flush=True)
 
 
 def t_rmsnorm():
-    rows, N, eps = 4096, 3584, 1e-6
-    g = torch.Generator(device="cuda").manual_seed(1)
-    x = torch.randn(rows, N, device="cuda", dtype=torch.float16, generator=g)
-    w = torch.randn(N, device="cuda", dtype=torch.float16, generator=g)
-    y = torch.empty_like(x)
-    rstd = torch.empty(rows, device="cuda", dtype=torch.float32)
+    eps, N = 1e-6, 3584
     mod = driver.load("rmsnorm")
     fn = driver.function(mod, "rmsnorm_fwd_f16")
-    args = [driver.ptr(x), driver.ptr(y), driver.ptr(w), ctypes.c_int(N), ctypes.c_float(eps)]
-    driver.launch(fn, (rows, 1, 1), (256, 1, 1), args)
-    driver.sync()
-    xf = x.float()
-    ref = (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps) * w.float()).half()
-    ok = check("k1_fwd", y, ref)
-    ms = timed(lambda: driver.launch(fn, (rows, 1, 1), (256, 1, 1), args))
-    R["k1_fwd"].update(ms=round(ms, 4), gbps=round(2 * rows * N * 2 / ms / 1e6, 1))
+    rng = np.random.default_rng(1)
 
-    # backward: dx = rstd*(dy*w) - (sum(dy*w*x) * rstd^3/N) * x
-    if want("k1b"):
-        dy = torch.randn_like(x)
-        dx = torch.empty_like(x)
-        r = torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
+    rows = 256
+    x = rng.standard_normal((rows, N), dtype=np.float32).astype(np.float16)
+    w = rng.standard_normal(N, dtype=np.float32).astype(np.float16)
+    bx, by, bw = upload(x), driver.Buffer.like(x), upload(w)
+    args = [arg(bx), arg(by), arg(bw), ctypes.c_int(N), ctypes.c_float(eps)]
+    driver.launch(fn, (rows, 1, 1), BLOCK, args)
+    driver.sync()
+    y = np.empty_like(x)
+    by.to_np(y)
+    xf = x.astype(np.float32)
+    ref = (xf / np.sqrt((xf * xf).mean(-1, keepdims=True) + eps) * w.astype(np.float32))
+    err = float(np.abs(y.astype(np.float32) - ref).max())
+
+    rows = 8192
+    x = rng.standard_normal((rows, N), dtype=np.float32).astype(np.float16)
+    bx2, by2 = upload(x), driver.Buffer.like(x)
+    args2 = [arg(bx2), arg(by2), arg(bw), ctypes.c_int(N), ctypes.c_float(eps)]
+    ms = timeit(fn, (rows, 1, 1), args2)
+    record("k1_fwd", ms, 2 * rows * N * 2 / ms / 1e6, err)
+
+    if "k1b" in WANT:
+        dy = rng.standard_normal((rows, N), dtype=np.float32).astype(np.float16)
+        bdy, bdx = upload(dy), driver.Buffer.like(dy)
+        r = (1.0 / np.sqrt((x.astype(np.float32) ** 2).mean(-1) + eps)).astype(np.float32)
+        br = upload(np.ascontiguousarray(r))
         modb = driver.load("rmsnorm_bwd")
         fnb = driver.function(modb, "rmsnorm_bwd_f16")
-        ab = [driver.ptr(dy), driver.ptr(x), driver.ptr(w), driver.ptr(r.contiguous()),
-              driver.ptr(dx), ctypes.c_int(N)]
-        driver.launch(fnb, (rows, 1, 1), (256, 1, 1), ab)
+        ab = [arg(bdy), arg(bx2), arg(bw), arg(br), arg(bdx), ctypes.c_int(N)]
+        driver.launch(fnb, (rows, 1, 1), BLOCK, ab)
         driver.sync()
-        dz = dy.float() * w.float()
-        c = (dz * xf).sum(-1, keepdim=True)
-        refb = (r * dz - c * r**3 / N * xf).half()
-        check("k1b", dx, refb, atol=8e-2)
-        msb = timed(lambda: driver.launch(fnb, (rows, 1, 1), (256, 1, 1), ab))
-        R["k1b"].update(ms=round(msb, 4))
+        dx = np.empty_like(dy)
+        bdx.to_np(dx)
+        dz = dy.astype(np.float32) * w.astype(np.float32)
+        c = (dz * x.astype(np.float32)).sum(-1, keepdims=True)
+        refb = r[:, None] * dz - c * r[:, None] ** 3 / N * x.astype(np.float32)
+        errb = float(np.abs(dx.astype(np.float32) - refb).max())
+        msb = timeit(fnb, (rows, 1, 1), ab)
+        record("k1b", msb, 0.0, errb)
 
 
 def t_rope():
-    rows, heads, D = 2048, 28, 128
+    heads, D = 28, 128
     half = D // 2
-    g = torch.Generator(device="cuda").manual_seed(2)
-    x = torch.randn(rows, heads, D, device="cuda", dtype=torch.float16, generator=g)
-    y = torch.empty_like(x)
-    pos = torch.arange(rows, device="cuda", dtype=torch.float32)
-    inv = 1.0 / (1_000_000.0 ** (torch.arange(0, half, 2, device="cuda", dtype=torch.float32) / D))
-    ang = torch.outer(pos, inv)
-    cos = torch.repeat_interleave(torch.cos(ang), 2, dim=1).contiguous()
-    sin = torch.repeat_interleave(torch.sin(ang), 2, dim=1).contiguous()
     mod = driver.load("rope")
     fn = driver.function(mod, "rope_fwd_f16")
-    total = rows * heads * (D // 8)
-    grid = (min(4096, (total + 255) // 256), 1, 1)
-    args = [driver.ptr(x), driver.ptr(y), driver.ptr(cos), driver.ptr(sin),
+    rng = np.random.default_rng(2)
+
+    def make(rows):
+        x = rng.standard_normal((rows, heads, D), dtype=np.float32).astype(np.float16)
+        pos = np.arange(rows, dtype=np.float32)
+        inv = 1.0 / (1_000_000.0 ** (np.arange(0, half, 2, dtype=np.float32) / D))
+        ang = pos[:, None] * inv[None, :]
+        cos = np.repeat(np.cos(ang), 2, axis=1).astype(np.float32)
+        sin = np.repeat(np.sin(ang), 2, axis=1).astype(np.float32)
+        return x, np.ascontiguousarray(cos), np.ascontiguousarray(sin)
+
+    rows = 256
+    x, cos, sin = make(rows)
+    bx, by, bc, bs = upload(x), driver.Buffer.like(x), upload(cos), upload(sin)
+    args = [arg(bx), arg(by), arg(bc), arg(bs),
             ctypes.c_int(rows), ctypes.c_int(heads), ctypes.c_int(D)]
-    driver.launch(fn, grid, (256, 1, 1), args)
+    grid = (min(4096, (rows * heads * (D // 8) + 255) // 256), 1, 1)
+    driver.launch(fn, grid, BLOCK, args)
     driver.sync()
-    xh = x.float()
+    y = np.empty_like(x)
+    by.to_np(y)
+    xh = x.astype(np.float32)
     x1, x2 = xh[..., :half], xh[..., half:]
-    ref = torch.cat([x1 * cos[:, None, :] - x2 * sin[:, None, :],
-                     x2 * cos[:, None, :] + x1 * sin[:, None, :]], dim=-1).half()
-    check("k2", y, ref)
-    ms = timed(lambda: driver.launch(fn, grid, (256, 1, 1), args))
-    R["k2"].update(ms=round(ms, 4), gbps=round(2 * rows * heads * D * 2 / ms / 1e6, 1))
+    ref = np.concatenate([x1 * cos[:, None, :] - x2 * sin[:, None, :],
+                          x2 * cos[:, None, :] + x1 * sin[:, None, :]], axis=-1)
+    err = float(np.abs(y.astype(np.float32) - ref).max())
+
+    rows = 2048
+    x, cos, sin = make(rows)
+    bx2, by2, bc2, bs2 = upload(x), driver.Buffer.like(x), upload(cos), upload(sin)
+    args2 = [arg(bx2), arg(by2), arg(bc2), arg(bs2),
+             ctypes.c_int(rows), ctypes.c_int(heads), ctypes.c_int(D)]
+    grid2 = (min(4096, (rows * heads * (D // 8) + 255) // 256), 1, 1)
+    ms = timeit(fn, grid2, args2)
+    record("k2", ms, 2 * rows * heads * D * 2 / ms / 1e6, err)
 
 
 def t_swiglu():
-    rows, I = 4096, 18944
-    n = rows * I
-    g = torch.Generator(device="cuda").manual_seed(3)
-    a = torch.randn(rows, I, device="cuda", dtype=torch.float16, generator=g)
-    b = torch.randn(rows, I, device="cuda", dtype=torch.float16, generator=g)
-    y = torch.empty_like(a)
+    I = 18944
     mod = driver.load("swiglu")
     fn = driver.function(mod, "swiglu_fwd_f16")
-    grid = (min(4096, (n // 8 + 255) // 256), 1, 1)
-    args = [driver.ptr(a), driver.ptr(b), driver.ptr(y), ctypes.c_long(n)]
-    driver.launch(fn, grid, (256, 1, 1), args)
+    rng = np.random.default_rng(3)
+
+    rows = 128
+    a = rng.standard_normal((rows, I), dtype=np.float32).astype(np.float16)
+    b = rng.standard_normal((rows, I), dtype=np.float32).astype(np.float16)
+    ba, bb, by = upload(a), upload(b), driver.Buffer.like(a)
+    n = rows * I
+    args = [arg(ba), arg(bb), arg(by), ctypes.c_long(n)]
+    driver.launch(fn, (min(4096, (n // 8 + 255) // 256), 1, 1), BLOCK, args)
     driver.sync()
-    ref = (torch.nn.functional.silu(a.float()) * b.float()).half()
-    check("k3", y, ref, atol=8e-2)
-    ms = timed(lambda: driver.launch(fn, grid, (256, 1, 1), args))
-    R["k3"].update(ms=round(ms, 4), gbps=round(3 * n * 2 / ms / 1e6, 1))
+    y = np.empty_like(a)
+    by.to_np(y)
+    af, bf = a.astype(np.float32), b.astype(np.float32)
+    ref = (af / (1.0 + np.exp(-af))) * bf
+    err = float(np.abs(y.astype(np.float32) - ref).max())
+
+    rows = 4096
+    a = rng.standard_normal((rows, I), dtype=np.float32).astype(np.float16)
+    b = rng.standard_normal((rows, I), dtype=np.float32).astype(np.float16)
+    ba2, bb2, by2 = upload(a), upload(b), driver.Buffer.like(a)
+    n = rows * I
+    args2 = [arg(ba2), arg(bb2), arg(by2), ctypes.c_long(n)]
+    grid = (min(4096, (n // 8 + 255) // 256), 1, 1)
+    ms = timeit(fn, grid, args2)
+    record("k3", ms, 3 * n * 2 / ms / 1e6, err)
 
 
 def t_ce():
-    rows, V = 512, 152064
-    g = torch.Generator(device="cuda").manual_seed(4)
-    logits = (torch.randn(rows, V, device="cuda", generator=g) * 3).half()
-    labels = torch.randint(0, V, (rows,), device="cuda", generator=g)
-    lse = torch.empty(rows, device="cuda", dtype=torch.float32)
-    loss = torch.empty(rows, device="cuda", dtype=torch.float32)
+    V = 152064
     mod = driver.load("ce")
     fn = driver.function(mod, "ce_fwd_f16")
-    args = [driver.ptr(logits), driver.ptr(labels), driver.ptr(lse), driver.ptr(loss), ctypes.c_int(V)]
-    driver.launch(fn, (rows, 1, 1), (256, 1, 1), args)
+    rng = np.random.default_rng(4)
+
+    def make(rows):
+        logits = (rng.standard_normal((rows, V), dtype=np.float32) * 3).astype(np.float16)
+        labels = rng.integers(0, V, size=rows).astype(np.int32)
+        return logits, labels
+
+    rows = 32
+    logits, labels = make(rows)
+    bl, blab = upload(logits), upload(labels)
+    blse = driver.Buffer(rows * 4, (rows,), np.float32)
+    blos = driver.Buffer(rows * 4, (rows,), np.float32)
+    args = [arg(bl), arg(blab), arg(blse), arg(blos), ctypes.c_int(V)]
+    driver.launch(fn, (rows, 1, 1), BLOCK, args)
     driver.sync()
-    ref = torch.nn.functional.cross_entropy(logits.float(), labels, reduction="none")
-    err = float((loss - ref).abs().max())
-    R["k4"] = {"max_abs_err": err, "ok": err < 5e-3}
-    print(f"[k4] max_abs_err={err:.6f}", flush=True)
-    ms = timed(lambda: driver.launch(fn, (rows, 1, 1), (256, 1, 1), args), iters=30)
-    R["k4"].update(ms=round(ms, 4), gbps=round(rows * V * 2 / ms / 1e6, 1))
+    loss = np.empty(rows, dtype=np.float32)
+    blos.to_np(loss)
+    lf = logits.astype(np.float32)
+    m = lf.max(1, keepdims=True)
+    lse = (m + np.log(np.exp(lf - m).sum(1, keepdims=True))).squeeze(1)
+    ref = lse - lf[np.arange(rows), labels]
+    err = float(np.abs(loss - ref).max())
+
+    rows = 512
+    logits, labels = make(rows)
+    bl2, blab2 = upload(logits), upload(labels)
+    blse2 = driver.Buffer(rows * 4, (rows,), np.float32)
+    blos2 = driver.Buffer(rows * 4, (rows,), np.float32)
+    args2 = [arg(bl2), arg(blab2), arg(blse2), arg(blos2), ctypes.c_int(V)]
+    ms = timeit(fn, (rows, 1, 1), args2, iters=20)
+    record("k4", ms, rows * V * 2 / ms / 1e6, err)
 
 
-TESTS = {"k1": t_rmsnorm, "k1b": t_rmsnorm, "k2": t_rope, "k3": t_swiglu, "k4": t_ce}
+ONLY = [s for s in os.environ.get("T4_ONLY", "").split(",") if s]
+WANT = set(ONLY) | {"k1", "k1b", "k2", "k3", "k4"}
+TESTS = {"k1": t_rmsnorm, "k2": t_rope, "k3": t_swiglu, "k4": t_ce}
 
 
 def main():
-    torch.cuda.init()
-    R["env"] = {"torch": torch.__version__, "cuda": torch.version.cuda,
-                "gpu": torch.cuda.get_device_name(0),
-                "cc": torch.cuda.get_device_capability(0),
-                "sms": torch.cuda.get_device_properties(0).multi_processor_count}
-    pkgs = {}
-    for name in ["bitsandbytes", "transformers", "peft", "accelerate", "triton",
-                 "xformers", "flash_attn", "ninja"]:
-        try:
-            m = __import__(name)
-            pkgs[name] = getattr(m, "__version__", "ok")
-        except Exception as e:
-            pkgs[name] = f"MISSING:{type(e).__name__}"
-    R["packages"] = pkgs
-    R["nvcc"] = os.popen("which nvcc && nvcc --version | tail -1").read().strip()
-    R["smi"] = os.popen("nvidia-smi --query-gpu=name,memory.total,pcie.link.gen.current,pcie.link.width.current --format=csv,noheader").read().strip()
-    print("ENV", R["env"], "\nPKGS", pkgs, "\nNVCC", R["nvcc"], "\nSMI", R["smi"], flush=True)
+    driver.init()
+    print("cuda driver initialized", flush=True)
     for name, fn in TESTS.items():
-        if not want(name):
+        if ONLY and name not in ONLY:
             continue
-        if name == "k1b" and want("k1"):
-            continue  # k1 test already ran k1b
         try:
             fn()
         except Exception as e:

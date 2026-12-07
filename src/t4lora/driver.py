@@ -29,6 +29,12 @@ def _lib():
             ("cuFuncGetAttribute", [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_void_p]),
             ("cuGetErrorString", [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]),
             ("cuCtxSynchronize", []),
+            ("cuCtxSetCurrent", [ctypes.c_void_p]),
+            ("cuMemAlloc_v2", [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t]),
+            ("cuMemFree_v2", [ctypes.c_void_p]),
+            ("cuMemcpyHtoD_v2", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]),
+            ("cuMemcpyDtoH_v2", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]),
+            ("cuDeviceGet", [ctypes.POINTER(ctypes.c_int), ctypes.c_int]),
             ("cuDeviceGetAttribute", [ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_int]),
         ]
         for name, argtypes in _decl:
@@ -56,6 +62,7 @@ def init():
     if not ctx.value:
         dev = ctypes.c_int(0)
         _check(lib.cuDevicePrimaryCtxRetain(ctypes.byref(ctx), dev), "cuDevicePrimaryCtxRetain")
+        _check(lib.cuCtxSetCurrent(ctx), "cuCtxSetCurrent")
     return lib
 
 
@@ -111,3 +118,38 @@ def sync():
 
 def ptr(tensor):
     return ctypes.c_void_p(tensor.data_ptr())
+
+
+class Buffer:
+    """Device buffer for the torch-free path (numpy <-> GPU)."""
+
+    def __init__(self, nbytes, shape=None, dtype=None):
+        lib = init()
+        p = ctypes.c_void_p()
+        _check(lib.cuMemAlloc_v2(ctypes.byref(p), nbytes), "cuMemAlloc")
+        self.ptr = p
+        self.nbytes = nbytes
+        self.shape = shape
+        self.dtype = dtype
+
+    @classmethod
+    def like(cls, arr):
+        return cls(arr.nbytes, arr.shape, arr.dtype)
+
+    def from_np(self, arr):
+        assert arr.nbytes <= self.nbytes
+        _check(_lib().cuMemcpyHtoD_v2(self.ptr, ctypes.c_void_p(arr.ctypes.data), arr.nbytes),
+               "cuMemcpyHtoD")
+
+    def to_np(self, arr):
+        assert arr.nbytes <= self.nbytes
+        _check(_lib().cuMemcpyDtoH_v2(ctypes.c_void_p(arr.ctypes.data), self.ptr, arr.nbytes),
+               "cuMemcpyDtoH")
+
+    def arg(self):
+        return self.ptr
+
+    def free(self):
+        if self.ptr:
+            _lib().cuMemFree_v2(self.ptr)
+            self.ptr = ctypes.c_void_p()
