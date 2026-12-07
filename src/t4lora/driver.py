@@ -67,9 +67,10 @@ def init():
 
 
 def cubin_dir():
-    env = os.environ.get("T4LORA_CUBINS")
-    if env:
-        return env
+    for key in ("T4LORA_CUBINS", "T4_CUBINS"):
+        env = os.environ.get(key)
+        if env:
+            return env
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "cubins")
 
 
