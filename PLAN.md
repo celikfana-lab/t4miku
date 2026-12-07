@@ -94,6 +94,21 @@ same-variable form was **miscompiled by nvcc** for the block reduction (shuffle
 became a no-op; sums came out 1/32 of true). `__shfl_down_sync` intrinsic is
 correct and emits the same SHFL.SYNC. Do not hand-roll it again.
 
+## 4-bit path on Turing (what the docs actually allow)
+
+- `.s4/.u4` mma exists on sm_75: `mma.m8n8k32` sub-byte integer, PTX ISA 6.5+
+  (verified in the ISA target table). It is **s32 accumulate + satfinite**,
+  i.e. an inference op: it cannot produce the fp32 gradients LoRA needs, and
+  per-block scales would have to be applied outside the MMA anyway.
+- So QLoRA on T4 = **4-bit storage, fp16 compute**. The optimization target is
+  the dequant->mma path, not int4 tensor cores:
+  1. nibble split via `prmt`/`lop3` (2 weights per byte),
+  2. NF4 LUT in registers, fetched with `shfl.idx` by nibble index (bnb's trick),
+  3. scale by absmax (double-quant: codebook lookup + per-256-block offset),
+  4. pack to half2 in smem, feed `ldmatrix` + `mma.m16n8k8`.
+- Our edge over bitsandbytes' `gemm_4bit_sm75` (which already does 1-4 with fp32
+  acc): block-wise **fp16 accumulate** (2x tensor rate) + fused LoRA/epilogue.
+
 ## Milestones
 
 - **M0 Probe**: Kaggle env report (torch/cuda/nvcc/smem/L2), hello-CUDA-ext
