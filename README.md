@@ -100,6 +100,15 @@ On Colab (T4):
 On Kaggle: `kaggle/workbench/bootstrap.py` clones this repo at run time, builds
 for sm_75 and runs the workbench (no dataset versioning needed).
 
+**Kaggle batch GPU is not a usable path in practice.** Measured: six separate
+pushes (including a CPU-only hello-world with `enable_gpu: false`) sat in
+`QUEUED` for 57-69 minutes without ever being dispatched. Colab is the working
+GPU here. `scripts/kaggle_run.sh` is kept because it is correct, and it now
+fails fast instead of hanging -- every remote call is wrapped in `timeout`, the
+deadline is re-checked after each poll, and six consecutive unparseable
+statuses abort with exit 3. It previously survived a DNS outage by spinning
+for ~18 hours.
+
 ## Status
 
 - K1 RMSNorm fwd, K1b bwd, K2 RoPE, K3 SwiGLU, K4 fused CE: compiled, awaiting
